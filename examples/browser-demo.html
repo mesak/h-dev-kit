@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HiDock Connector Demo</title>
+    <style>
+        :root {
+            --primary: #6366f1;
+            --primary-hover: #4f46e5;
+            --success: #10b981;
+            --error: #ef4444;
+            --bg: #0f172a;
+            --surface: #1e293b;
+            --text: #f1f5f9;
+            --text-muted: #94a3b8;
+            --border: #334155;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            min-height: 100vh;
+            padding: 2rem;
+        }
+
+        .container {
+            max-width: 900px;
+            margin: 0 auto;
+        }
+
+        header {
+            text-align: center;
+            margin-bottom: 3rem;
+        }
+
+        h1 {
+            font-size: 2.5rem;
+            background: linear-gradient(135deg, var(--primary), #a855f7);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            margin-bottom: 0.5rem;
+        }
+
+        .subtitle {
+            color: var(--text-muted);
+        }
+
+        .card {
+            background: var(--surface);
+            border-radius: 1rem;
+            padding: 1.5rem;
+            margin-bottom: 1.5rem;
+            border: 1px solid var(--border);
+        }
+
+        .card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 1rem;
+        }
+
+        .card-title {
+            font-size: 1.25rem;
+            font-weight: 600;
+        }
+
+        .status {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+            padding: 0.25rem 0.75rem;
+            border-radius: 9999px;
+            font-size: 0.875rem;
+        }
+
+        .status.connected {
+            background: rgba(16, 185, 129, 0.2);
+            color: var(--success);
+        }
+
+        .status.disconnected {
+            background: rgba(239, 68, 68, 0.2);
+            color: var(--error);
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: currentColor;
+        }
+
+        .btn {
+            padding: 0.75rem 1.5rem;
+            border: none;
+            border-radius: 0.5rem;
+            font-size: 1rem;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .btn-primary {
+            background: var(--primary);
+            color: white;
+        }
+
+        .btn-primary:hover {
+            background: var(--primary-hover);
+        }
+
+        .btn-secondary {
+            background: var(--border);
+            color: var(--text);
+        }
+
+        .btn-secondary:hover {
+            background: #475569;
+        }
+
+        .btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .btn-group {
+            display: flex;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+        }
+
+        .file-list {
+            max-height: 400px;
+            overflow-y: auto;
+        }
+
+        .file-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 1rem;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .file-item:last-child {
+            border-bottom: none;
+        }
+
+        .file-info {
+            display: flex;
+            flex-direction: column;
+            gap: 0.25rem;
+        }
+
+        .file-name {
+            font-weight: 500;
+        }
+
+        .file-meta {
+            font-size: 0.875rem;
+            color: var(--text-muted);
+        }
+
+        .log-output {
+            background: #0d1117;
+            border-radius: 0.5rem;
+            padding: 1rem;
+            font-family: 'Consolas', monospace;
+            font-size: 0.875rem;
+            max-height: 200px;
+            overflow-y: auto;
+            color: var(--text-muted);
+        }
+
+        .log-entry {
+            margin-bottom: 0.25rem;
+        }
+
+        .log-entry.info {
+            color: #60a5fa;
+        }
+
+        .log-entry.success {
+            color: #34d399;
+        }
+
+        .log-entry.error {
+            color: #f87171;
+        }
+
+        .progress-bar {
+            width: 100%;
+            height: 8px;
+            background: var(--border);
+            border-radius: 4px;
+            overflow: hidden;
+            margin-top: 0.5rem;
+        }
+
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, var(--primary), #a855f7);
+            transition: width 0.2s;
+        }
+
+        .empty-state {
+            text-align: center;
+            padding: 3rem;
+            color: var(--text-muted);
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <header>
+            <h1>🎙️ H-Dev-Kit</h1>
+            <p class="subtitle">JavaScript SDK for HiDock Recording Devices</p>
+        </header>
+
+        <!-- Connection Card -->
+        <div class="card">
+            <div class="card-header">
+                <h2 class="card-title">設備連接</h2>
+                <span id="connectionStatus" class="status disconnected">
+                    <span class="status-dot"></span>
+                    未連接
+                </span>
+            </div>
+            <div class="btn-group">
+                <button id="connectBtn" class="btn btn-primary">連接設備</button>
+                <button id="disconnectBtn" class="btn btn-secondary" disabled>斷開連接</button>
+            </div>
+            <p id="deviceInfo" style="margin-top: 1rem; color: var(--text-muted);"></p>
+        </div>
+
+        <!-- Files Card -->
+        <div class="card">
+            <div class="card-header">
+                <h2 class="card-title">設備檔案</h2>
+                <button id="refreshBtn" class="btn btn-secondary" disabled>刷新列表</button>
+            </div>
+            <div id="fileList" class="file-list">
+                <div class="empty-state">請先連接設備</div>
+            </div>
+        </div>
+
+        <!-- Download Progress -->
+        <div class="card" id="downloadCard" style="display: none;">
+            <h2 class="card-title">下載進度</h2>
+            <p id="downloadStatus">準備中...</p>
+            <div class="progress-bar">
+                <div id="progressFill" class="progress-fill" style="width: 0%"></div>
+            </div>
+        </div>
+
+        <!-- Log Card -->
+        <div class="card">
+            <h2 class="card-title" style="margin-bottom: 1rem;">操作日誌</h2>
+            <div id="logOutput" class="log-output">
+                <div class="log-entry">歡迎使用 HiDock Connector</div>
+            </div>
+        </div>
+    </div>
+
+    <script type="module">
+        import {
+            DeviceManager,
+            FileListParser
+        } from '../src/index.js';
+
+        // DOM Elements
+        const connectBtn = document.getElementById('connectBtn');
+        const disconnectBtn = document.getElementById('disconnectBtn');
+        const refreshBtn = document.getElementById('refreshBtn');
+        const connectionStatus = document.getElementById('connectionStatus');
+        const deviceInfo = document.getElementById('deviceInfo');
+        const fileList = document.getElementById('fileList');
+        const logOutput = document.getElementById('logOutput');
+        const downloadCard = document.getElementById('downloadCard');
+        const downloadStatus = document.getElementById('downloadStatus');
+        const progressFill = document.getElementById('progressFill');
+
+        // State
+        let device = null;
+        let files = [];
+
+        // Initialize DeviceManager
+        const manager = new DeviceManager();
+
+        // Logging utility
+        function log(message, type = 'info') {
+            const entry = document.createElement('div');
+            entry.className = `log-entry ${type}`;
+            entry.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
+            logOutput.appendChild(entry);
+            logOutput.scrollTop = logOutput.scrollHeight;
+        }
+
+        // Update UI state
+        function updateConnectionUI(connected) {
+            connectionStatus.className = `status ${connected ? 'connected' : 'disconnected'}`;
+            connectionStatus.innerHTML = `
+                <span class="status-dot"></span>
+                ${connected ? '已連接' : '未連接'}
+            `;
+            connectBtn.disabled = connected;
+            disconnectBtn.disabled = !connected;
+            refreshBtn.disabled = !connected;
+        }
+
+        // Render file list
+        function renderFiles() {
+            if (files.length === 0) {
+                fileList.innerHTML = '<div class="empty-state">沒有找到檔案</div>';
+                return;
+            }
+
+            fileList.innerHTML = files.map((file, index) => `
+                <div class="file-item">
+                    <div class="file-info">
+                        <span class="file-name">${file.name}</span>
+                        <span class="file-meta">
+                            ${FileListParser.formatSize(file.size)}
+                            ${file.date ? ` • ${file.date.toLocaleString()}` : ''}
+                        </span>
+                    </div>
+                    <button class="btn btn-secondary" onclick="downloadFile(${index})">下載</button>
+                </div>
+            `).join('');
+        }
+
+        // Connect device
+        connectBtn.addEventListener('click', async () => {
+            try {
+                log('請求設備連接...');
+                device = await manager.requestDevice();
+
+                const info = await device.getDeviceInfo();
+                deviceInfo.textContent = `${info.productName} (VID: ${info.vendorId} | PID: ${info.productId})`;
+
+                updateConnectionUI(true);
+                log(`已連接: ${info.productName}`, 'success');
+
+                // Auto-refresh file list
+                await refreshFiles();
+            } catch (error) {
+                log(`連接失敗: ${error.message}`, 'error');
+            }
+        });
+
+        // Disconnect device
+        disconnectBtn.addEventListener('click', async () => {
+            if (device) {
+                await device.disconnect();
+                device = null;
+                files = [];
+                updateConnectionUI(false);
+                deviceInfo.textContent = '';
+                fileList.innerHTML = '<div class="empty-state">請先連接設備</div>';
+                log('設備已斷開');
+            }
+        });
+
+        // Refresh files
+        async function refreshFiles() {
+            if (!device) return;
+
+            try {
+                log('正在獲取檔案列表...');
+                files = await device.getFileList();
+                renderFiles();
+                log(`找到 ${files.length} 個檔案`, 'success');
+            } catch (error) {
+                log(`獲取檔案列表失敗: ${error.message}`, 'error');
+            }
+        }
+
+        refreshBtn.addEventListener('click', refreshFiles);
+
+        // Download file
+        window.downloadFile = async function (index) {
+            const file = files[index];
+            if (!file || !device) return;
+
+            downloadCard.style.display = 'block';
+            downloadStatus.textContent = `下載中: ${file.name}`;
+            progressFill.style.width = '0%';
+
+            try {
+                log(`開始下載: ${file.name}`);
+
+                await device.downloadToFile(file.name, file.size, null, {
+                    onProgress: (received, total) => {
+                        const percent = (received / total * 100).toFixed(1);
+                        progressFill.style.width = `${percent}%`;
+                        downloadStatus.textContent = `下載中: ${file.name} (${percent}%)`;
+                    }
+                });
+
+                log(`下載完成: ${file.name}`, 'success');
+                downloadStatus.textContent = `下載完成: ${file.name}`;
+            } catch (error) {
+                if (error.message.includes('cancelled') || error.name === 'AbortError') {
+                    log('下載已取消', 'info');
+                } else {
+                    log(`下載失敗: ${error.message}`, 'error');
+                }
+            }
+        };
+
+        // Event listeners
+        manager.onConnect((d) => log(`設備已連接: ${d.device.productName}`));
+        manager.onDisconnect((d) => {
+            log(`設備已斷開: ${d.device.productName}`);
+            if (device === d) {
+                device = null;
+                files = [];
+                updateConnectionUI(false);
+            }
+        });
+
+        // Try auto-connect
+        manager.connectPairedDevices().then(devices => {
+            if (devices.length > 0) {
+                device = devices[0];
+                device.getDeviceInfo().then(info => {
+                    deviceInfo.textContent = `${info.productName} (VID: ${info.vendorId} | PID: ${info.productId})`;
+                    updateConnectionUI(true);
+                    log(`自動連接: ${info.productName}`, 'success');
+                    refreshFiles();
+                });
+            }
+        });
+    </script>
+</body>
+
+</html>

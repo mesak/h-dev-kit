@@ -1,0 +1,55 @@
+{
+  "name": "h-dev-kit",
+  "version": "1.0.0",
+  "description": "JavaScript library for connecting to HiDock recording devices via WebUSB",
+  "type": "module",
+  "main": "./src/index.js",
+  "module": "./src/index.js",
+  "exports": {
+    ".": {
+      "import": "./src/index.js",
+      "types": "./types/index.d.ts"
+    },
+    "./constants": {
+      "import": "./src/constants/index.js"
+    },
+    "./protocol": {
+      "import": "./src/protocol/index.js"
+    },
+    "./core": {
+      "import": "./src/core/index.js"
+    },
+    "./parsers": {
+      "import": "./src/parsers/index.js"
+    }
+  },
+  "types": "./types/index.d.ts",
+  "files": [
+    "src",
+    "types",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "hidock",
+    "webusb",
+    "usb",
+    "audio",
+    "recorder",
+    "device"
+  ],
+  "author": "",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mesak/h-dev-kit.git"
+  },
+  "engines": {
+    "node": ">=14.0.0"
+  },
+  "browserslist": [
+    "Chrome >= 61",
+    "Edge >= 79",
+    "Opera >= 48"
+  ]
+}
