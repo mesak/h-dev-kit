@@ -420,7 +420,7 @@
             try {
                 log(`開始下載: ${file.name}`);
 
-                await device.downloadToFile(file.name, file.size, null, {
+                await device.downloadToFile(file.rawName || file.name, file.size, null, {
                     onProgress: (received, total) => {
                         const percent = (received / total * 100).toFixed(1);
                         progressFill.style.width = `${percent}%`;

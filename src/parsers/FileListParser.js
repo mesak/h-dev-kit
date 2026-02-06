@@ -47,9 +47,10 @@ export class FileListParser {
             if (offset + 4 + nameLen > data.length) break;
 
             // Parse filename
-            const name = new TextDecoder().decode(
+            const rawName = new TextDecoder().decode(
                 data.slice(offset + 4, offset + 4 + nameLen)
             );
+            const name = rawName.replace(/\0+$/, ''); // Clean name for display
 
             // Parse file size (Big Endian at offset + 4 + nameLen + 1)
             const sizeOffset = offset + 4 + nameLen + 1;
@@ -65,6 +66,7 @@ export class FileListParser {
 
             files.push({
                 name,
+                rawName, // Original name for device communication (may include null terminators)
                 size,
                 date: this.parseDateFromFilename(name)
             });

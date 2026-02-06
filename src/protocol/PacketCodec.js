@@ -8,7 +8,55 @@
 import { PROTOCOL } from '../constants/protocol.js';
 import { Message } from './Message.js';
 
+/**
+ * Maximum reasonable body length for a single protocol packet.
+ * Any packet claiming a larger body is considered invalid/corrupted.
+ * Set to 2MB — well above any real device packet but catches random data.
+ */
+const MAX_PACKET_BODY = 2 * 1024 * 1024;
+
 export class PacketCodec {
+
+    /**
+     * Validate whether a buffer at a given offset contains a plausible
+     * protocol packet header (beyond just the 0x12 0x34 signature).
+     * 
+     * Checks:
+     * - Command ID is in a known range
+     * - Payload length is reasonable (≤ MAX_PACKET_BODY)
+     * 
+     * @param {Uint8Array} buffer
+     * @param {number} [offset=0]
+     * @returns {boolean}
+     */
+    static isValidPacketHeader(buffer, offset = 0) {
+        if (buffer.length - offset < PROTOCOL.HEADER_LENGTH) return false;
+
+        // Validate signature
+        if (buffer[offset] !== PROTOCOL.HEADER_BYTE_1 ||
+            buffer[offset + 1] !== PROTOCOL.HEADER_BYTE_2) return false;
+
+        // Validate command ID — known ranges:
+        //   0x01-0xFF: host commands (AUTH, TIME_SYNC, etc.)
+        //   0x8000-0x80FF: device responses (OK, ERROR, DATA, etc.)
+        const cmdId = (buffer[offset + 2] << 8) | buffer[offset + 3];
+        const isHostCmd = cmdId >= 0x01 && cmdId <= 0xFF;
+        const isResponse = cmdId >= 0x8000 && cmdId <= 0x80FF;
+        if (!isHostCmd && !isResponse) return false;
+
+        // Validate payload length is reasonable
+        const bodyLen = (
+            (buffer[offset + 8] << 24) |
+            (buffer[offset + 9] << 16) |
+            (buffer[offset + 10] << 8) |
+            buffer[offset + 11]
+        ) >>> 0;
+        const actualLen = bodyLen & 0xFFFFFF;
+        if (actualLen > MAX_PACKET_BODY) return false;
+
+        return true;
+    }
+
     /**
      * Decode a packet from a buffer
      * 
@@ -68,7 +116,10 @@ export class PacketCodec {
     }
 
     /**
-     * Decode all complete packets from a buffer
+     * Decode all complete packets from a buffer.
+     * This method skips invalid bytes and keeps scanning — suitable for
+     * receive() where we expect clean protocol responses but want resilience.
+     * For download data handling, use decodeAllWithRemainder() instead.
      * @param {Uint8Array} buffer - Raw data buffer
      * @returns {Message[]} Array of decoded messages
      */
@@ -90,6 +141,69 @@ export class PacketCodec {
         }
 
         return messages;
+    }
+
+    /**
+     * Decode all complete packets from a buffer and return remaining bytes.
+     * Unlike decodeAll(), this method does NOT skip invalid bytes — it stops
+     * at the first non-protocol-header boundary so callers can handle remaining
+     * data (partial packets or raw file data) appropriately.
+     * 
+     * @param {Uint8Array} buffer - Raw data buffer
+     * @returns {{ messages: Message[], remaining: Uint8Array, isPartialPacket: boolean }}
+     *   - messages: successfully decoded protocol messages
+     *   - remaining: leftover bytes that could not be decoded
+     *   - isPartialPacket: true if remaining is a legitimate incomplete protocol packet
+     *     that should be buffered for the next transfer. false if remaining is raw data
+     *     or has an invalid/implausible header (e.g., false positive 0x12 0x34 match).
+     */
+    static decodeAllWithRemainder(buffer) {
+        const messages = [];
+        let offset = 0;
+        let isPartialPacket = false;
+
+        while (offset < buffer.length) {
+            // Not enough bytes for a full header
+            if (buffer.length - offset < PROTOCOL.HEADER_LENGTH) {
+                // Could be partial header (1-11 bytes) — only buffer if first bytes are signature
+                if (buffer.length - offset >= 1 && buffer[offset] === PROTOCOL.HEADER_BYTE_1) {
+                    if (buffer.length - offset === 1 || buffer[offset + 1] === PROTOCOL.HEADER_BYTE_2) {
+                        isPartialPacket = true;
+                    }
+                }
+                break;
+            }
+
+            // If the next bytes don't look like a protocol header signature, stop.
+            if (buffer[offset] !== PROTOCOL.HEADER_BYTE_1 ||
+                buffer[offset + 1] !== PROTOCOL.HEADER_BYTE_2) {
+                break;
+            }
+
+            // Full header available — validate it looks like a real protocol packet
+            if (!this.isValidPacketHeader(buffer, offset)) {
+                // Header has 0x12 0x34 but invalid command ID or absurd body length.
+                // This is NOT a protocol packet — it's raw data that coincidentally
+                // starts with 0x12 0x34. Stop decoding; caller should treat as raw data.
+                break;
+            }
+
+            const result = this.decode(buffer, offset);
+            if (!result) {
+                // Valid header but body is incomplete — legitimate partial packet
+                isPartialPacket = true;
+                break;
+            }
+
+            messages.push(result.message);
+            offset += result.bytesRead;
+        }
+
+        const remaining = offset < buffer.length
+            ? buffer.slice(offset)
+            : new Uint8Array(0);
+
+        return { messages, remaining, isPartialPacket };
     }
 
     /**

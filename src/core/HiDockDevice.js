@@ -215,6 +215,63 @@ export class HiDockDevice {
         throw new Error('Failed to get device info after retries');
     }
 
+    // ==================== USB Buffer Management ====================
+
+    /**
+     * Drain stale data from the USB IN buffer.
+     * Previous commands (getDeviceInfo, getFileList) may leave residual data
+     * in the USB driver's read buffer. This must be consumed BEFORE sending
+     * a new command, otherwise stale data gets mixed with the response.
+     *
+     * Uses Promise.race with a timeout: if transferIn doesn't resolve within
+     * the timeout, the buffer is considered empty. The pending transferIn is
+     * preserved and returned so the caller can reuse it as the first read.
+     *
+     * @param {number} [timeout=100] - Timeout in ms to wait for stale data
+     * @returns {Promise<{ pendingTransfer: Promise|null, drained: number }>}
+     *   - pendingTransfer: a pending transferIn promise to reuse, or null
+     *   - drained: number of stale transfers consumed
+     */
+    async drainStaleData(timeout = 100) {
+        let pendingTransfer = null;
+        let drained = 0;
+        const DRAIN_SENTINEL = '__drain_timeout__';
+
+        while (drained < 10) {
+            const transferPromise = pendingTransfer ||
+                this.device.transferIn(PROTOCOL.ENDPOINT_IN, PROTOCOL.BUFFER_SIZE);
+            pendingTransfer = null;
+
+            const timeoutPromise = new Promise(resolve =>
+                setTimeout(() => resolve(DRAIN_SENTINEL), timeout)
+            );
+
+            const raceResult = await Promise.race([transferPromise, timeoutPromise]);
+
+            if (raceResult === DRAIN_SENTINEL) {
+                // No data within timeout — buffer is empty.
+                // Keep the still-pending transferIn for the caller to reuse.
+                pendingTransfer = transferPromise;
+                break;
+            }
+
+            // Data arrived — it's stale (no command was pending)
+            if (raceResult.data && raceResult.data.byteLength > 0) {
+                drained++;
+                this.logger.warn(`Drain: discarded ${raceResult.data.byteLength} stale bytes (round ${drained})`);
+            } else {
+                // Empty result — buffer is empty
+                break;
+            }
+        }
+
+        if (drained > 0) {
+            this.logger.info(`Drained ${drained} stale USB transfer(s)`);
+        }
+
+        return { pendingTransfer, drained };
+    }
+
     // ==================== File Operations ====================
 
     /**
@@ -229,14 +286,40 @@ export class HiDockDevice {
         this.logger.info('Getting file list...');
 
         await this.sendCommand(COMMANDS.GET_FILE_LIST);
-        const messages = await this.receive();
+        const expectedSeq = this.sequence;
 
-        if (messages.length > 0) {
-            const files = FileListParser.parse(messages[0].body);
+        // Read responses — device may send data across multiple USB transfers.
+        // Keep reading until we find a response body with file data.
+        let fileData = null;
+        let attempts = 0;
+
+        while (attempts < 10) {
+            attempts++;
+            const messages = await this.receive();
+
+            if (messages.length === 0) break; // No more data
+
+            for (const msg of messages) {
+                if (msg.id === 0x8001) {
+                    this.logger.warn('Device returned error for GET_FILE_LIST');
+                    break;
+                }
+                // Use the first message body that has substantial data
+                if (msg.body && msg.body.length > 4 && !fileData) {
+                    fileData = msg.body;
+                }
+            }
+
+            if (fileData) break;
+        }
+
+        if (fileData) {
+            const files = FileListParser.parse(fileData);
             this.logger.info(`Found ${files.length} files`);
             return files;
         }
 
+        this.logger.warn('No file list data received');
         return [];
     }
 
@@ -256,13 +339,25 @@ export class HiDockDevice {
 
         this.logger.info(`Downloading: ${filename} (${FileListParser.formatSize(fileSize)})`);
 
-        // Send download command
+        // Step 1: Drain stale data from USB buffer BEFORE sending the command.
+        // Previous commands (getDeviceInfo, getFileList) may have left residual
+        // responses in the USB driver's read buffer. If not drained, they get
+        // mixed with our download data and cause corruption or hangs.
+        const { pendingTransfer: drainedPending } = await this.drainStaleData();
+
+        // Step 2: Send download command
         const body = new TextEncoder().encode(filename);
         await this.sendCommand(COMMANDS.TRANSFER_FILE, body);
+        this.logger.debug(`TRANSFER_FILE sent, seq=${this.sequence}`);
 
-        // Receive file data
+        // Step 3: Receive file data
         const chunks = [];
         let received = 0;
+        let transferCount = 0;
+        let pendingBuffer = new Uint8Array(0);
+        let downloadStarted = false;
+        let emptyCount = 0;
+        let firstTransferPending = drainedPending; // Reuse the drain's pending transferIn
 
         while (received < fileSize) {
             // Check for abort
@@ -270,33 +365,135 @@ export class HiDockDevice {
                 throw new Error('Download aborted');
             }
 
-            const result = await this.device.transferIn(
-                PROTOCOL.ENDPOINT_IN,
-                PROTOCOL.BUFFER_SIZE
-            );
+            transferCount++;
 
-            if (!result.data || result.data.byteLength === 0) {
-                break;
+            // First iteration may reuse the pending transferIn from drain step
+            let result;
+            if (firstTransferPending) {
+                result = await firstTransferPending;
+                firstTransferPending = null;
+            } else {
+                result = await this.device.transferIn(
+                    PROTOCOL.ENDPOINT_IN,
+                    PROTOCOL.BUFFER_SIZE
+                );
             }
 
-            const chunk = new Uint8Array(result.data.buffer);
-            chunks.push(chunk);
-            received += chunk.length;
+            if (!result.data || result.data.byteLength === 0) {
+                emptyCount++;
+                if (emptyCount >= 3) {
+                    this.logger.warn(`Transfer #${transferCount}: ${emptyCount} consecutive empty reads, stopping`);
+                    break;
+                }
+                this.logger.debug(`Transfer #${transferCount}: empty data, retry ${emptyCount}/3`);
+                continue;
+            }
+            emptyCount = 0;
+
+            const rawData = new Uint8Array(result.data.buffer);
+            this.logger.debug(`Transfer #${transferCount}: got ${rawData.length} bytes`);
+
+            // Prepend any pending data from previous transfer
+            let chunkData;
+            if (pendingBuffer.length > 0) {
+                chunkData = new Uint8Array(pendingBuffer.length + rawData.length);
+                chunkData.set(pendingBuffer, 0);
+                chunkData.set(rawData, pendingBuffer.length);
+                pendingBuffer = new Uint8Array(0);
+            } else {
+                chunkData = rawData;
+            }
+
+            // Try to decode as protocol packets
+            const { messages, remaining, isPartialPacket } = PacketCodec.decodeAllWithRemainder(chunkData);
+
+            // Process protocol messages
+            for (const msg of messages) {
+                if (!downloadStarted) {
+                    downloadStarted = true;
+                    this.logger.debug(`Download started (cmd=0x${msg.id.toString(16)}, seq=${msg.sequence})`);
+                }
+
+                if (msg.id === 0x8001) {
+                    const errorMsg = msg.getBodyAsString() || 'Unknown device error';
+                    throw new Error(`Device error during download: ${errorMsg}`);
+                }
+                if (msg.id === 0x8000) {
+                    this.logger.debug('ACK received');
+                    continue;
+                }
+                const bytesNeeded = fileSize - received;
+                if (bytesNeeded <= 0) break;
+                const data = msg.body.length > bytesNeeded ? msg.body.slice(0, bytesNeeded) : msg.body;
+                chunks.push(data);
+                received += data.length;
+                this.logger.debug(`Data packet 0x${msg.id.toString(16)}: ${data.length} bytes`);
+            }
+
+            // Handle remaining bytes
+            if (remaining.length > 0 && received < fileSize) {
+                if (!downloadStarted) {
+                    // No protocol messages decoded yet in this transfer.
+                    // CRITICAL: Do NOT buffer partial packets before download starts!
+                    // Stale partial headers create "ghost packets" with huge claimed
+                    // body lengths that swallow all real download data.
+                    if (messages.length === 0 && !isPartialPacket) {
+                        // Pure raw data — device may send file data without framing
+                        downloadStarted = true;
+                        const bytesNeeded = fileSize - received;
+                        const data = remaining.length > bytesNeeded ? remaining.slice(0, bytesNeeded) : remaining;
+                        chunks.push(data);
+                        received += data.length;
+                        this.logger.debug(`Raw file data (no protocol): ${data.length} bytes`);
+                    } else {
+                        this.logger.warn(`Discarding ${remaining.length} bytes (pre-download partial, not buffered)`);
+                    }
+                } else if (isPartialPacket) {
+                    pendingBuffer = remaining;
+                    this.logger.debug(`Buffered ${remaining.length} bytes (partial packet)`);
+                } else {
+                    const bytesNeeded = fileSize - received;
+                    const data = remaining.length > bytesNeeded ? remaining.slice(0, bytesNeeded) : remaining;
+                    chunks.push(data);
+                    received += data.length;
+                    this.logger.debug(`Raw file data: ${data.length} bytes`);
+                }
+            }
 
             if (onProgress) {
                 onProgress(received, fileSize);
             }
+
+            // Safety limit
+            if (transferCount > 50000) {
+                this.logger.error('Transfer count exceeded limit');
+                break;
+            }
         }
+
+        // Flush any remaining buffered data
+        if (pendingBuffer.length > 0 && received < fileSize) {
+            this.logger.debug(`Flushing ${pendingBuffer.length} bytes from pending buffer`);
+            const bytesNeeded = fileSize - received;
+            const data = pendingBuffer.length > bytesNeeded ? pendingBuffer.slice(0, bytesNeeded) : pendingBuffer;
+            chunks.push(data);
+            received += data.length;
+        }
+
+        this.logger.info(`Download loop finished: ${transferCount} transfers, ${received}/${fileSize} bytes`);
 
         // Combine chunks
-        const fileData = new Uint8Array(received);
+        const finalSize = Math.min(received, fileSize);
+        const fileData = new Uint8Array(finalSize);
         let offset = 0;
         for (const chunk of chunks) {
-            fileData.set(chunk, offset);
-            offset += chunk.length;
+            const bytesToCopy = Math.min(chunk.length, finalSize - offset);
+            if (bytesToCopy <= 0) break;
+            fileData.set(bytesToCopy === chunk.length ? chunk : chunk.slice(0, bytesToCopy), offset);
+            offset += bytesToCopy;
         }
 
-        this.logger.info(`Download complete: ${filename} (${received} bytes)`);
+        this.logger.info(`Download complete: ${filename} (${offset} bytes)`);
         return fileData;
     }
 
@@ -321,45 +518,133 @@ export class HiDockDevice {
         this.logger.info(`Streaming download: ${filename} (${FileListParser.formatSize(fileSize)})`);
 
         try {
-            // Send download command
+            // Step 1: Drain stale USB buffer data
+            const { pendingTransfer: drainedPending } = await this.drainStaleData();
+
+            // Step 2: Send download command
             const body = new TextEncoder().encode(filename);
             await this.sendCommand(COMMANDS.TRANSFER_FILE, body);
+            this.logger.debug(`TRANSFER_FILE sent, seq=${this.sequence}`);
 
             let received = 0;
+            let transferCount = 0;
+            let pendingBuffer = new Uint8Array(0);
+            let downloadStarted = false;
+            let emptyCount = 0;
+            let firstTransferPending = drainedPending;
 
             while (received < fileSize) {
                 if (signal?.aborted) {
                     throw new Error('Download aborted');
                 }
 
-                const result = await this.device.transferIn(
-                    PROTOCOL.ENDPOINT_IN,
-                    PROTOCOL.BUFFER_SIZE
-                );
+                transferCount++;
 
-                if (!result.data || result.data.byteLength === 0) {
-                    break;
+                let result;
+                if (firstTransferPending) {
+                    result = await firstTransferPending;
+                    firstTransferPending = null;
+                } else {
+                    result = await this.device.transferIn(
+                        PROTOCOL.ENDPOINT_IN,
+                        PROTOCOL.BUFFER_SIZE
+                    );
                 }
 
-                const chunk = new Uint8Array(result.data.buffer);
-                await writer.write(chunk);
-                received += chunk.length;
+                if (!result.data || result.data.byteLength === 0) {
+                    emptyCount++;
+                    if (emptyCount >= 3) {
+                        this.logger.warn(`${emptyCount} consecutive empty reads, stopping`);
+                        break;
+                    }
+                    continue;
+                }
+                emptyCount = 0;
+
+                const rawData = new Uint8Array(result.data.buffer);
+
+                // Merge with any pending data from previous transfer
+                let chunkData;
+                if (pendingBuffer.length > 0) {
+                    chunkData = new Uint8Array(pendingBuffer.length + rawData.length);
+                    chunkData.set(pendingBuffer, 0);
+                    chunkData.set(rawData, pendingBuffer.length);
+                    pendingBuffer = new Uint8Array(0);
+                } else {
+                    chunkData = rawData;
+                }
+
+                // Parse protocol packets
+                const { messages, remaining, isPartialPacket } = PacketCodec.decodeAllWithRemainder(chunkData);
+
+                for (const msg of messages) {
+                    if (!downloadStarted) {
+                        downloadStarted = true;
+                        this.logger.debug(`Download started (cmd=0x${msg.id.toString(16)}, seq=${msg.sequence})`);
+                    }
+
+                    if (msg.id === 0x8001) {
+                        const errorMsg = msg.getBodyAsString() || 'Unknown device error';
+                        throw new Error(`Device error during download: ${errorMsg}`);
+                    }
+                    if (msg.id === 0x8000) continue;
+                    const bytesNeeded = fileSize - received;
+                    if (bytesNeeded <= 0) break;
+                    const data = msg.body.length > bytesNeeded ? msg.body.slice(0, bytesNeeded) : msg.body;
+                    await writer.write(data);
+                    received += data.length;
+                }
+
+                if (remaining.length > 0 && received < fileSize) {
+                    if (!downloadStarted) {
+                        if (messages.length === 0 && !isPartialPacket) {
+                            downloadStarted = true;
+                            const bytesNeeded = fileSize - received;
+                            const data = remaining.length > bytesNeeded ? remaining.slice(0, bytesNeeded) : remaining;
+                            await writer.write(data);
+                            received += data.length;
+                        } else {
+                            this.logger.warn(`Discarding ${remaining.length} bytes (pre-download partial)`);
+                        }
+                    } else if (isPartialPacket) {
+                        pendingBuffer = remaining;
+                    } else {
+                        const bytesNeeded = fileSize - received;
+                        const data = remaining.length > bytesNeeded ? remaining.slice(0, bytesNeeded) : remaining;
+                        await writer.write(data);
+                        received += data.length;
+                    }
+                }
 
                 if (onProgress) {
                     onProgress(received, fileSize);
                 }
+
+                // Safety limit
+                if (transferCount > 50000) {
+                    this.logger.error('Stream transfer count exceeded limit');
+                    break;
+                }
+            }
+
+            // Flush any remaining buffered data
+            if (pendingBuffer.length > 0 && received < fileSize) {
+                this.logger.debug(`Flushing ${pendingBuffer.length} bytes from pending buffer`);
+                const bytesNeeded = fileSize - received;
+                const data = pendingBuffer.length > bytesNeeded ? pendingBuffer.slice(0, bytesNeeded) : pendingBuffer;
+                await writer.write(data);
+                received += data.length;
             }
 
             this.logger.info(`Stream complete: ${filename} (${received} bytes)`);
             await writer.close();
             return received;
         } catch (error) {
-            // Abort the writer to discard partial data (if supported)
             this.logger.warn(`Stream download interrupted: ${error.message}`);
             try {
                 await writer.abort(error);
             } catch (e) {
-                // Ignore errors during abort (e.g. if already closed)
+                // Ignore errors during abort
             }
             throw error;
         }
@@ -374,11 +659,14 @@ export class HiDockDevice {
      * @returns {Promise<boolean>} Success status
      */
     async downloadToFile(filename, fileSize, fileHandle = null, options = {}) {
+        // Clean filename for save dialog (remove null terminators)
+        const displayName = filename.replace(/\0+$/, '');
+
         // If no handle provided, prompt user
         if (!fileHandle && 'showSaveFilePicker' in window) {
             try {
                 fileHandle = await window.showSaveFilePicker({
-                    suggestedName: filename,
+                    suggestedName: displayName,
                     types: [{
                         description: 'Audio Files',
                         accept: {

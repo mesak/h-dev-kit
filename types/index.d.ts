@@ -80,6 +80,12 @@ export declare class PacketCodec {
         bytesRead: number;
     } | null;
     static decodeAll(buffer: Uint8Array): Message[];
+    static decodeAllWithRemainder(buffer: Uint8Array): {
+        messages: Message[];
+        remaining: Uint8Array;
+        isPartialPacket: boolean;
+    };
+    static isValidPacketHeader(buffer: Uint8Array, offset?: number): boolean;
     static hexDump(data: Uint8Array, bytesPerLine?: number): string;
 }
 
@@ -94,6 +100,7 @@ export interface DeviceInfo {
 
 export interface FileEntry {
     name: string;
+    rawName: string;
     size: number;
     date: Date | null;
 }
@@ -111,6 +118,8 @@ export declare class HiDockDevice {
 
     connect(): Promise<void>;
     disconnect(): Promise<void>;
+
+    drainStaleData(timeout?: number): Promise<{ pendingTransfer: Promise<USBInTransferResult> | null; drained: number }>;
 
     getDeviceInfo(retries?: number): Promise<DeviceInfo>;
     getFileList(): Promise<FileEntry[]>;
