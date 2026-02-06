@@ -116,11 +116,14 @@ export class HiDockDevice {
             try {
                 await this.device.releaseInterface(PROTOCOL.INTERFACE);
                 await this.device.close();
-                this.initialized = false;
                 this.logger.info('Device disconnected');
             } catch (error) {
                 this.logger.error('Error during disconnect:', error);
+            } finally {
+                this.initialized = false;
             }
+        } else {
+            this.initialized = false;
         }
     }
 
@@ -348,9 +351,17 @@ export class HiDockDevice {
             }
 
             this.logger.info(`Stream complete: ${filename} (${received} bytes)`);
-            return received;
-        } finally {
             await writer.close();
+            return received;
+        } catch (error) {
+            // Abort the writer to discard partial data (if supported)
+            this.logger.warn(`Stream download interrupted: ${error.message}`);
+            try {
+                await writer.abort(error);
+            } catch (e) {
+                // Ignore errors during abort (e.g. if already closed)
+            }
+            throw error;
         }
     }
 

@@ -257,7 +257,11 @@
 
         <!-- Download Progress -->
         <div class="card" id="downloadCard" style="display: none;">
-            <h2 class="card-title">下載進度</h2>
+            <div class="card-header" style="margin-bottom: 0.5rem;">
+                <h2 class="card-title">下載進度</h2>
+                <button id="cancelDownloadBtn" class="btn btn-secondary"
+                    style="background: rgba(239, 68, 68, 0.2); color: var(--error);">停止下載</button>
+            </div>
             <p id="downloadStatus">準備中...</p>
             <div class="progress-bar">
                 <div id="progressFill" class="progress-fill" style="width: 0%"></div>
@@ -388,14 +392,30 @@
 
         refreshBtn.addEventListener('click', refreshFiles);
 
+        // Download state
+        let currentAbortController = null;
+        const cancelDownloadBtn = document.getElementById('cancelDownloadBtn');
+
+        cancelDownloadBtn.addEventListener('click', () => {
+            if (currentAbortController) {
+                currentAbortController.abort();
+                log('用戶請求停止下載...', 'warn');
+            }
+        });
+
         // Download file
         window.downloadFile = async function (index) {
             const file = files[index];
             if (!file || !device) return;
 
+            // Reset UI
             downloadCard.style.display = 'block';
             downloadStatus.textContent = `下載中: ${file.name}`;
             progressFill.style.width = '0%';
+            cancelDownloadBtn.disabled = false;
+
+            // Create new AbortController
+            currentAbortController = new AbortController();
 
             try {
                 log(`開始下載: ${file.name}`);
@@ -405,17 +425,27 @@
                         const percent = (received / total * 100).toFixed(1);
                         progressFill.style.width = `${percent}%`;
                         downloadStatus.textContent = `下載中: ${file.name} (${percent}%)`;
-                    }
+                    },
+                    signal: currentAbortController.signal
                 });
 
                 log(`下載完成: ${file.name}`, 'success');
                 downloadStatus.textContent = `下載完成: ${file.name}`;
             } catch (error) {
-                if (error.message.includes('cancelled') || error.name === 'AbortError') {
-                    log('下載已取消', 'info');
+                if (error.message.includes('aborted') || error.name === 'AbortError') {
+                    log(`下載已停止: ${file.name}`, 'warn');
+                    downloadStatus.textContent = `下載已停止`;
+                } else if (error.message.includes('cancelled')) {
+                    log('保存已取消', 'info');
+                    downloadStatus.textContent = '準備中...';
+                    downloadCard.style.display = 'none';
                 } else {
                     log(`下載失敗: ${error.message}`, 'error');
+                    downloadStatus.textContent = `下載失敗`;
                 }
+            } finally {
+                currentAbortController = null;
+                cancelDownloadBtn.disabled = true;
             }
         };
 

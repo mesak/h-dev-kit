@@ -176,11 +176,21 @@ export class DeviceManager {
      * @private
      */
     async _createAndConnect(usbDevice) {
+        this.logger.debug(`Connecting to ${usbDevice.productName} (opened: ${usbDevice.opened})...`);
+
         // Check if already connected
         if (this.devices.has(usbDevice)) {
-            return this.devices.get(usbDevice);
+            const device = this.devices.get(usbDevice);
+            if (device.isConnected) {
+                this.logger.debug('Returning cached connected device');
+                return device;
+            }
+            // If exists but not connected (e.g. manually disconnected), remove stale instance
+            this.logger.debug('Removing stale device from cache');
+            this.devices.delete(usbDevice);
         }
 
+        this.logger.debug('Creating new device instance');
         const device = new HiDockDevice(usbDevice, {
             logger: this.logger.child('Device')
         });
