@@ -1,6 +1,6 @@
 /**
- * Core Module
+ * Core layer exports.
+ * @module core
  */
 
-export { HiDockDevice } from './HiDockDevice.js';
-export { DeviceManager, deviceManager } from './DeviceManager.js';
+export { DeviceManager } from './DeviceManager.js';

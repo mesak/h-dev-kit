@@ -222,6 +222,57 @@
 </head>
 
 <body>
+    <!-- ── Error / Loading Banner ──────────────── -->
+    <div id="loadingBanner" style="display:none; max-width:900px; margin:2rem auto; background:#7c2d12; border:1px solid #ea580c; border-radius:0.75rem; padding:1.5rem; color:#fed7aa; font-family:monospace; font-size:0.95rem;">
+        <div id="bannerTitle" style="font-weight:bold; font-size:1.1rem; margin-bottom:0.5rem;">⏳ 正在載入模組...</div>
+        <div id="bannerMessage"></div>
+    </div>
+
+    <script>
+        // Pre-module checks (runs before ES module script)
+        (function() {
+            var banner = document.getElementById('loadingBanner');
+            var title = document.getElementById('bannerTitle');
+            var msg = document.getElementById('bannerMessage');
+
+            if (location.protocol === 'file:') {
+                banner.style.display = 'block';
+                banner.style.background = '#7f1d1d';
+                title.textContent = '❌ 無法使用 file:// 協定開啟';
+                msg.innerHTML =
+                    'ES 模組在 <code>file://</code> 下會被 CORS 封鎖。<br><br>' +
+                    '<b>請使用 HTTP 伺服器：</b><br>' +
+                    '<code style="background:#0d1117;padding:0.3rem 0.5rem;border-radius:4px;display:inline-block;margin-top:0.5rem">' +
+                    'npx http-server . -p 8080 --cors -c-1</code><br><br>' +
+                    '然後打開 <a href="#" style="color:#93c5fd">http://localhost:8080/examples/browser-demo.html</a>';
+                return;
+            }
+
+            // Show loading state (will be hidden when module loads)
+            banner.style.display = 'block';
+            banner.style.background = '#1e293b';
+            banner.style.borderColor = '#334155';
+            title.textContent = '⏳ 正在載入模組...';
+            msg.textContent = '如果此訊息持續顯示，請開啟瀏覽器 DevTools (F12) 檢查 Console 錯誤。';
+
+            // Global error catcher for module load failures
+            window.addEventListener('error', function(e) {
+                if (e.filename && e.filename.endsWith('.js')) {
+                    banner.style.display = 'block';
+                    banner.style.background = '#7f1d1d';
+                    title.textContent = '❌ 模組載入失敗';
+                    msg.textContent = e.message + ' (' + e.filename + ':' + e.lineno + ')';
+                }
+            });
+            window.addEventListener('unhandledrejection', function(e) {
+                banner.style.display = 'block';
+                banner.style.background = '#7f1d1d';
+                title.textContent = '❌ 模組執行錯誤';
+                msg.textContent = String(e.reason);
+            });
+        })();
+    </script>
+
     <div class="container">
         <header>
             <h1>🎙️ H-Dev-Kit</h1>
@@ -280,10 +331,17 @@
     <script type="module">
         import {
             DeviceManager,
-            FileListParser
+            HiNotes,
+            Command,
+            COMMANDS,
+            FileListParser,
+            LOG_LEVELS,
         } from '../src/index.js';
 
-        // DOM Elements
+        // ── Module loaded — hide loading banner ─────
+        document.getElementById('loadingBanner').style.display = 'none';
+
+        // ── DOM Elements ─────────────────────────────
         const connectBtn = document.getElementById('connectBtn');
         const disconnectBtn = document.getElementById('disconnectBtn');
         const refreshBtn = document.getElementById('refreshBtn');
@@ -294,24 +352,43 @@
         const downloadCard = document.getElementById('downloadCard');
         const downloadStatus = document.getElementById('downloadStatus');
         const progressFill = document.getElementById('progressFill');
+        const cancelDownloadBtn = document.getElementById('cancelDownloadBtn');
 
-        // State
+        // ── State ────────────────────────────────────
+        /** @type {HiNotes|null} */
         let device = null;
         let files = [];
+        let currentAbortController = null;
 
-        // Initialize DeviceManager
-        const manager = new DeviceManager();
+        // ── DeviceManager (Jensen-based architecture) ─
+        const manager = new DeviceManager({
+            logLevel: 'DEBUG',
+            onDeviceConnected: (hiNotes) => {
+                log(`設備已連接: ${hiNotes.transport.productName}`, 'success');
+            },
+            onDeviceDisconnected: (hiNotes) => {
+                log(`設備已斷開: ${hiNotes.transport.productName}`);
+                if (device === hiNotes) {
+                    device = null;
+                    files = [];
+                    updateConnectionUI(false);
+                    deviceInfo.textContent = '';
+                    fileList.innerHTML = '<div class="empty-state">請先連接設備</div>';
+                }
+            },
+        });
 
-        // Logging utility
+        // ── Logging utility ──────────────────────────
         function log(message, type = 'info') {
             const entry = document.createElement('div');
             entry.className = `log-entry ${type}`;
             entry.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
             logOutput.appendChild(entry);
             logOutput.scrollTop = logOutput.scrollHeight;
+            console.log(`[${type.toUpperCase()}] ${message}`);
         }
 
-        // Update UI state
+        // ── UI helpers ───────────────────────────────
         function updateConnectionUI(connected) {
             connectionStatus.className = `status ${connected ? 'connected' : 'disconnected'}`;
             connectionStatus.innerHTML = `
@@ -323,7 +400,14 @@
             refreshBtn.disabled = !connected;
         }
 
-        // Render file list
+        function formatSize(bytes) {
+            if (bytes === 0) return '0 B';
+            const k = 1024;
+            const units = ['B', 'KB', 'MB', 'GB'];
+            const i = Math.floor(Math.log(bytes) / Math.log(k));
+            return `${(bytes / Math.pow(k, i)).toFixed(1)} ${units[i]}`;
+        }
+
         function renderFiles() {
             if (files.length === 0) {
                 fileList.innerHTML = '<div class="empty-state">沒有找到檔案</div>';
@@ -335,113 +419,155 @@
                     <div class="file-info">
                         <span class="file-name">${file.name}</span>
                         <span class="file-meta">
-                            ${FileListParser.formatSize(file.size)}
-                            ${file.date ? ` • ${file.date.toLocaleString()}` : ''}
+                            ${formatSize(file.size)}
+                            ${file.isDirectory ? ' • 📁 目錄' : ''}
+                            ${file.modifiedTime ? ` • ${new Date(file.modifiedTime * 1000).toLocaleString()}` : ''}
                         </span>
                     </div>
-                    <button class="btn btn-secondary" onclick="downloadFile(${index})">下載</button>
+                    ${file.isDirectory
+                        ? `<button class="btn btn-secondary" onclick="window.browseDir('${file.name}')">開啟</button>`
+                        : `<button class="btn btn-secondary" onclick="window.downloadFile(${index})">下載</button>`
+                    }
                 </div>
             `).join('');
         }
 
-        // Connect device
+        // ── Connect ──────────────────────────────────
         connectBtn.addEventListener('click', async () => {
             try {
                 log('請求設備連接...');
+                connectBtn.disabled = true;
+
+                // requestDevice returns a connected HiNotes instance
                 device = await manager.requestDevice();
 
-                const info = await device.getDeviceInfo();
-                deviceInfo.textContent = `${info.productName} (VID: ${info.vendorId} | PID: ${info.productId})`;
+                // Transport-level info (always available)
+                const name = device.transport.productName;
+                const vid = device.transport.vendorId;
+                const pid = device.transport.productId;
+                let infoText = `${name} (VID: 0x${vid.toString(16).toUpperCase()} | PID: 0x${pid.toString(16).toUpperCase()})`;
 
+                // Try protocol-level device info (model, serial, firmware)
+                try {
+                    const info = await device.getDeviceInfo();
+                    if (info.model) infoText += ` — ${info.model}`;
+                    if (info.firmwareVersion) infoText += ` FW:${info.firmwareVersion}`;
+                    log(`型號: ${info.model || '?'} | 序號: ${info.serial || '?'} | 韌體: ${info.firmwareVersion || '?'}`, 'info');
+                } catch (e) {
+                    log(`設備資訊查詢跳過: ${e.message}`, 'info');
+                }
+
+                deviceInfo.textContent = infoText;
                 updateConnectionUI(true);
-                log(`已連接: ${info.productName}`, 'success');
+                log(`已連接: ${name}`, 'success');
 
                 // Auto-refresh file list
                 await refreshFiles();
             } catch (error) {
                 log(`連接失敗: ${error.message}`, 'error');
+                console.error('Connection error:', error);
+                connectBtn.disabled = false;
             }
         });
 
-        // Disconnect device
+        // ── Disconnect ───────────────────────────────
         disconnectBtn.addEventListener('click', async () => {
-            if (device) {
-                await device.disconnect();
-                device = null;
-                files = [];
-                updateConnectionUI(false);
-                deviceInfo.textContent = '';
-                fileList.innerHTML = '<div class="empty-state">請先連接設備</div>';
-                log('設備已斷開');
+            if (!device) return;
+            try {
+                await manager.disconnectDevice(device);
+            } catch {
+                // force cleanup
             }
+            device = null;
+            files = [];
+            updateConnectionUI(false);
+            deviceInfo.textContent = '';
+            fileList.innerHTML = '<div class="empty-state">請先連接設備</div>';
+            log('設備已斷開');
         });
 
-        // Refresh files
+        // ── Refresh file list ────────────────────────
         async function refreshFiles() {
-            if (!device) return;
+            if (!device || !device.isConnected) return;
 
             try {
                 log('正在獲取檔案列表...');
-                files = await device.getFileList();
+                files = await device.listFiles('/');
                 renderFiles();
                 log(`找到 ${files.length} 個檔案`, 'success');
             } catch (error) {
                 log(`獲取檔案列表失敗: ${error.message}`, 'error');
+                console.error('listFiles error:', error);
             }
         }
 
         refreshBtn.addEventListener('click', refreshFiles);
 
-        // Download state
-        let currentAbortController = null;
-        const cancelDownloadBtn = document.getElementById('cancelDownloadBtn');
+        // ── Browse directory ─────────────────────────
+        window.browseDir = async function (dirName) {
+            if (!device || !device.isConnected) return;
+            try {
+                log(`瀏覽目錄: ${dirName}`);
+                files = await device.listFiles(dirName);
+                renderFiles();
+                log(`找到 ${files.length} 個項目`, 'success');
+            } catch (error) {
+                log(`瀏覽目錄失敗: ${error.message}`, 'error');
+            }
+        };
 
+        // ── Cancel download ──────────────────────────
         cancelDownloadBtn.addEventListener('click', () => {
             if (currentAbortController) {
                 currentAbortController.abort();
-                log('用戶請求停止下載...', 'warn');
+                log('用戶請求停止下載...', 'info');
             }
         });
 
-        // Download file
+        // ── Download file ────────────────────────────
         window.downloadFile = async function (index) {
             const file = files[index];
-            if (!file || !device) return;
+            if (!file || !device || !device.isConnected) return;
 
-            // Reset UI
+            // Show progress UI
             downloadCard.style.display = 'block';
             downloadStatus.textContent = `下載中: ${file.name}`;
             progressFill.style.width = '0%';
             cancelDownloadBtn.disabled = false;
 
-            // Create new AbortController
             currentAbortController = new AbortController();
 
             try {
-                log(`開始下載: ${file.name}`);
+                log(`開始下載: ${file.name} (${formatSize(file.size)})`);
+                const startTime = performance.now();
 
-                await device.downloadToFile(file.rawName || file.name, file.size, null, {
+                // Use File System Access API save dialog
+                await device.downloadToFile(file.name, file.size, null, {
                     onProgress: (received, total) => {
                         const percent = (received / total * 100).toFixed(1);
+                        const elapsed = (performance.now() - startTime) / 1000;
+                        const speed = received / elapsed;
                         progressFill.style.width = `${percent}%`;
-                        downloadStatus.textContent = `下載中: ${file.name} (${percent}%)`;
+                        downloadStatus.textContent = `下載中: ${file.name} — ${percent}% (${formatSize(speed)}/s)`;
                     },
-                    signal: currentAbortController.signal
+                    signal: currentAbortController.signal,
                 });
 
-                log(`下載完成: ${file.name}`, 'success');
+                const elapsed = ((performance.now() - startTime) / 1000).toFixed(1);
+                log(`下載完成: ${file.name} (${elapsed}s)`, 'success');
                 downloadStatus.textContent = `下載完成: ${file.name}`;
+
             } catch (error) {
                 if (error.message.includes('aborted') || error.name === 'AbortError') {
-                    log(`下載已停止: ${file.name}`, 'warn');
-                    downloadStatus.textContent = `下載已停止`;
-                } else if (error.message.includes('cancelled')) {
+                    log(`下載已停止: ${file.name}`, 'error');
+                    downloadStatus.textContent = '下載已停止';
+                } else if (error.message.includes('cancelled') || error.message.includes('Save')) {
                     log('保存已取消', 'info');
-                    downloadStatus.textContent = '準備中...';
                     downloadCard.style.display = 'none';
                 } else {
                     log(`下載失敗: ${error.message}`, 'error');
-                    downloadStatus.textContent = `下載失敗`;
+                    downloadStatus.textContent = '下載失敗';
+                    console.error('Download error:', error);
                 }
             } finally {
                 currentAbortController = null;
@@ -449,29 +575,30 @@
             }
         };
 
-        // Event listeners
-        manager.onConnect((d) => log(`設備已連接: ${d.device.productName}`));
-        manager.onDisconnect((d) => {
-            log(`設備已斷開: ${d.device.productName}`);
-            if (device === d) {
-                device = null;
-                files = [];
-                updateConnectionUI(false);
-            }
-        });
+        // ── Startup ──────────────────────────────────
+        log('SDK 模組載入成功 ✓', 'success');
+        log(`Command IDs: TRANSFER_FILE=0x${COMMANDS.TRANSFER_FILE.toString(16)}, LIST_FILES=0x${COMMANDS.LIST_FILES.toString(16)}`, 'info');
 
-        // Try auto-connect
-        manager.connectPairedDevices().then(devices => {
-            if (devices.length > 0) {
-                device = devices[0];
-                device.getDeviceInfo().then(info => {
-                    deviceInfo.textContent = `${info.productName} (VID: ${info.vendorId} | PID: ${info.productId})`;
+        if (DeviceManager.isSupported()) {
+            log('WebUSB 可用 ✓', 'success');
+            manager.connectPairedDevices().then(connected => {
+                if (connected.length > 0) {
+                    device = connected[0];
+                    const name = device.transport.productName;
+                    deviceInfo.textContent = `${name} (VID: 0x${device.transport.vendorId.toString(16).toUpperCase()} | PID: 0x${device.transport.productId.toString(16).toUpperCase()})`;
                     updateConnectionUI(true);
-                    log(`自動連接: ${info.productName}`, 'success');
+                    log(`自動連接: ${name}`, 'success');
                     refreshFiles();
-                });
-            }
-        });
+                } else {
+                    log('未偵測到已配對設備，請按「連接設備」', 'info');
+                }
+            }).catch((e) => {
+                log(`自動連接失敗: ${e.message}`, 'error');
+            });
+        } else {
+            log('此瀏覽器不支援 WebUSB，請使用 Chrome / Edge', 'error');
+            connectBtn.disabled = true;
+        }
     </script>
 </body>
 

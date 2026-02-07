@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Browser Module Diagnostic</title>
+  <style>
+    body { font-family: monospace; background: #1e1e1e; color: #d4d4d4; padding: 2rem; }
+    .ok { color: #4ec9b0; }
+    .fail { color: #f44747; }
+    .warn { color: #dcdcaa; }
+    #log { white-space: pre-wrap; line-height: 1.6; }
+  </style>
+</head>
+<body>
+<h2>🔬 Browser Module Diagnostic</h2>
+<div id="log"></div>
+
+<script>
+  const log = document.getElementById('log');
+  function print(msg, cls = '') {
+    const el = document.createElement('div');
+    el.className = cls;
+    el.textContent = msg;
+    log.appendChild(el);
+  }
+
+  // Catch all uncaught errors
+  window.onerror = (msg, src, line, col, err) => {
+    print(`❌ UNCAUGHT ERROR: ${msg}`, 'fail');
+    print(`   at ${src}:${line}:${col}`, 'fail');
+    if (err?.stack) print(`   ${err.stack}`, 'fail');
+  };
+  window.onunhandledrejection = (e) => {
+    print(`❌ UNHANDLED REJECTION: ${e.reason}`, 'fail');
+    if (e.reason?.stack) print(`   ${e.reason.stack}`, 'fail');
+  };
+</script>
+
+<script type="module">
+  const log = document.getElementById('log');
+  function print(msg, cls = '') {
+    const el = document.createElement('div');
+    el.className = cls;
+    el.textContent = msg;
+    log.appendChild(el);
+  }
+
+  let passed = 0, failed = 0;
+  function check(label, condition) {
+    if (condition) { passed++; print(`✅ ${label}`, 'ok'); }
+    else { failed++; print(`❌ ${label}`, 'fail'); }
+  }
+
+  print('═══ 1. Environment ═══', 'warn');
+  check('navigator exists', typeof navigator !== 'undefined');
+  check('navigator.usb exists (WebUSB)', typeof navigator !== 'undefined' && !!navigator.usb);
+  check('isSecureContext', window.isSecureContext);
+  print(`   Location: ${location.href}`);
+  print(`   Protocol: ${location.protocol}`);
+  print(`   UserAgent: ${navigator.userAgent}`);
+
+  print('');
+  print('═══ 2. Module Import ═══', 'warn');
+  let mod;
+  try {
+    mod = await import('../src/index.js');
+    check('import("../src/index.js") succeeded', true);
+    print(`   Exports: ${Object.keys(mod).length}`);
+  } catch (e) {
+    check(`import("../src/index.js") FAILED: ${e.message}`, false);
+    print(`   ${e.stack}`, 'fail');
+    print('Cannot continue without module.', 'fail');
+    throw e;
+  }
+
+  print('');
+  print('═══ 3. Required Exports ═══', 'warn');
+  const needed = ['DeviceManager','HiNotes','Command','COMMANDS','FileListParser','LOG_LEVELS',
+    'ProtocolMessage','MessageBuffer','HandlerRegistry','RESPONSE_CODES','PROTOCOL',
+    'WebUSBTransport','Logger','encodeByte','encodeU16BE','decodeByte','decodeU16BE',
+    'concatBuffers','encodeFrame','decodeFrameHeader'];
+  for (const n of needed) {
+    check(`export "${n}": ${typeof mod[n]}`, mod[n] !== undefined);
+  }
+
+  print('');
+  print('═══ 4. Class Instantiation ═══', 'warn');
+
+  try {
+    const logger = new mod.Logger({ name: 'Test', level: mod.LOG_LEVELS.DEBUG });
+    check('Logger instantiated', !!logger);
+  } catch (e) { check(`Logger failed: ${e.message}`, false); }
+
+  try {
+    const cmd = new mod.Command(mod.COMMANDS.QUERY_DEVICE_INFO);
+    check('Command instantiated', !!cmd);
+    const built = cmd.build();
+    check('Command.build() OK', !!built);
+    const serialized = built.serialize();
+    check('ProtocolMessage.serialize() OK', serialized instanceof Uint8Array);
+  } catch (e) { check(`Command/ProtocolMessage failed: ${e.message}`, false); }
+
+  try {
+    const mb = new mod.MessageBuffer();
+    check('MessageBuffer instantiated', !!mb);
+  } catch (e) { check(`MessageBuffer failed: ${e.message}`, false); }
+
+  try {
+    const reg = new mod.HandlerRegistry();
+    check('HandlerRegistry instantiated', !!reg);
+    check('HandlerRegistry has device handler', reg.hasHandler(0x01));
+    check('HandlerRegistry has file handler', reg.hasHandler(0x04));
+  } catch (e) { check(`HandlerRegistry failed: ${e.message}`, false); }
+
+  print('');
+  print('═══ 5. DeviceManager ═══', 'warn');
+  try {
+    check('DeviceManager.isSupported()', mod.DeviceManager.isSupported());
+    const dm = new mod.DeviceManager({ logLevel: 'DEBUG' });
+    check('DeviceManager instantiated', !!dm);
+  } catch (e) { check(`DeviceManager failed: ${e.message}`, false); }
+
+  print('');
+  print('═══ 6. HiNotes (without transport) ═══', 'warn');
+  try {
+    const hn = new mod.HiNotes({ name: 'BrowserTest', logLevel: 'DEBUG' });
+    check('HiNotes instantiated', !!hn);
+    check('HiNotes.isConnected = false', hn.isConnected === false);
+
+    try {
+      await hn.sendCommand(new mod.Command(mod.COMMANDS.QUERY_DEVICE_INFO));
+      check('sendCommand without connect should throw', false);
+    } catch (e) {
+      check(`sendCommand throws: "${e.message}"`, e.message === 'Not connected');
+    }
+
+    try {
+      await hn.connect();
+      check('connect without transport should throw', false);
+    } catch (e) {
+      check(`connect throws: "${e.message}"`, e.message === 'No transport configured');
+    }
+  } catch (e) { check(`HiNotes failed: ${e.message}`, false); }
+
+  print('');
+  print('═══ 7. Protocol Roundtrip ═══', 'warn');
+  try {
+    const pm = new mod.ProtocolMessage(0x01, 42, new Uint8Array([0xAA, 0xBB]));
+    const ser = pm.serialize();
+    const des = mod.ProtocolMessage.deserialize(ser);
+    check('Serialize/deserialize roundtrip', des.command === 0x01 && des.sequence === 42);
+  } catch (e) { check(`Protocol roundtrip failed: ${e.message}`, false); }
+
+  print('');
+  print('═══ 8. Simulated browser-demo.html flow ═══', 'warn');
+  try {
+    const manager = new mod.DeviceManager({
+      logLevel: 'DEBUG',
+      onDeviceConnected: (hiNotes) => {
+        print(`   onDeviceConnected callback fired`, 'ok');
+      },
+      onDeviceDisconnected: (hiNotes) => {
+        print(`   onDeviceDisconnected callback fired`);
+      },
+    });
+    check('DeviceManager created (as in browser-demo)', !!manager);
+
+    if (mod.DeviceManager.isSupported()) {
+      try {
+        const paired = await manager.connectPairedDevices();
+        check(`connectPairedDevices: found ${paired.length} device(s)`, true);
+      } catch (e) {
+        check(`connectPairedDevices error: ${e.message}`, false);
+      }
+    } else {
+      print('   WebUSB not available — connect button would be disabled', 'warn');
+    }
+  } catch (e) { check(`Browser-demo flow failed: ${e.message}`, false); }
+
+  print('');
+  print(`═══ Results: ${passed} passed, ${failed} failed ═══`, failed > 0 ? 'fail' : 'ok');
+</script>
+</body>
+</html>

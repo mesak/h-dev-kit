@@ -1,83 +1,87 @@
 /**
- * HiDock Connector
- * 
- * A JavaScript library for connecting to HiDock recording devices via WebUSB.
- * 
- * @module hidock-connector
- * @version 1.0.0
- * 
- * @example
- * // Quick start
- * import { DeviceManager } from 'hidock-connector';
- * 
- * const manager = new DeviceManager();
- * const device = await manager.requestDevice();
- * const files = await device.getFileList();
- * 
- * for (const file of files) {
- *   console.log(`${file.name} - ${file.size} bytes`);
- * }
+ * h-dev-kit — HiDock device SDK
+ *
+ * Architecture based on Jensen recorder protocol library.
+ * Provides WebUSB transport, binary protocol codec, handler registry,
+ * and high-level HiNotes API for device interaction.
+ *
+ * @module h-dev-kit
  */
 
-// ==================== Constants ====================
-export {
-    VENDOR_IDS,
-    PRODUCT_IDS,
-    USB_FILTERS,
-    isSupportedDevice
-} from './constants/devices.js';
+// ── API (primary public surface) ──────────────────
+export { HiNotes }       from './api/HiNotes.js';
+export { Command }       from './api/Command.js';
+export { Logger, LOG_LEVELS } from './api/Logger.js';
 
-export {
-    PROTOCOL
-} from './constants/protocol.js';
+// ── Core ──────────────────────────────────────────
+export { DeviceManager } from './core/DeviceManager.js';
 
+// ── Constants ─────────────────────────────────────
 export {
-    COMMANDS,
-    getCommandName
+  COMMANDS,
+  COMMAND_NAMES,
+  COMMAND_CATEGORIES,
+  getCommandName,
+  getCommandCategory,
+  isValidCommand,
+  getCommandsByCategory,
 } from './constants/commands.js';
 
-// ==================== Protocol Classes ====================
 export {
-    Message,
-    Command,
-    PacketCodec
-} from './protocol/index.js';
+  RESPONSE_CODES,
+  CONNECTION_STATUS,
+  DEVICE_STATUS,
+  BATTERY_STATUS,
+  BLUETOOTH_STATUS,
+  FILE_STATUS,
+  STATUS_SEVERITY,
+  RESPONSE_MESSAGES,
+  getResponseMessage,
+  isSuccess,
+  isError,
+} from './constants/statuses.js';
 
-// ==================== Core Classes ====================
 export {
-    HiDockDevice,
-    DeviceManager,
-    deviceManager
-} from './core/index.js';
+  VENDOR_IDS,
+  PRODUCT_IDS,
+  USB_FILTERS,
+  isSupportedDevice,
+} from './constants/devices.js';
 
-// ==================== Parsers ====================
+export { PROTOCOL } from './constants/protocol.js';
+
+// ── Protocol ──────────────────────────────────────
+export { ProtocolMessage } from './protocol/ProtocolMessage.js';
+export { MessageBuffer }   from './protocol/MessageBuffer.js';
+
 export {
-    FileListParser
-} from './parsers/index.js';
+  encodeByte,
+  encodeU16BE,
+  encodeU32BE,
+  encodeString,
+  encodeFrame,
+  concatBuffers,
+} from './protocol/encoder.js';
 
-// ==================== Utilities ====================
 export {
-    Logger,
-    LogLevel,
-    defaultLogger
-} from './utils/index.js';
+  decodeByte,
+  decodeU16BE,
+  decodeU32BE,
+  decodeString,
+  readNullTerminatedString,
+  decodeFrameHeader,
+  parseFrame,
+  findNextFrameHeader,
+  hexDump,
+} from './protocol/decoder.js';
 
-// ==================== Convenience Functions ====================
+// ── Transport ─────────────────────────────────────
+export { WebUSBTransport } from './transport/WebUSBTransport.js';
 
-/**
- * Quick connect to a HiDock device (opens USB picker)
- * @returns {Promise<import('./core/HiDockDevice.js').HiDockDevice>}
- */
-export async function connect() {
-    const { deviceManager } = await import('./core/index.js');
-    return deviceManager.requestDevice();
-}
+// ── Handlers ──────────────────────────────────────
+export { HandlerRegistry }  from './handlers/index.js';
+export { DeviceHandlers }   from './handlers/DeviceHandlers.js';
+export { FileHandlers }     from './handlers/FileHandlers.js';
 
-/**
- * Try to auto-connect to any previously paired devices
- * @returns {Promise<import('./core/HiDockDevice.js').HiDockDevice[]>}
- */
-export async function autoConnect() {
-    const { deviceManager } = await import('./core/index.js');
-    return deviceManager.connectPairedDevices();
-}
+// ── Parsers ───────────────────────────────────────
+export { FileListParser } from './parsers/FileListParser.js';

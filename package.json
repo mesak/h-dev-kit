@@ -23,6 +23,13 @@
       "import": "./src/parsers/index.js"
     }
   },
+  "scripts": {
+    "serve": "npx http-server . -p 8080 --cors -c-1 -o /examples/browser-demo.html",
+    "test": "node tests/test-pipeline.js",
+    "test:browser": "npx playwright test",
+    "test:all": "node tests/test-pipeline.js && npx playwright test",
+    "check": "npx http-server . -p 8080 --cors -c-1 -o /tests/browser-check.html"
+  },
   "types": "./types/index.d.ts",
   "files": [
     "src",
@@ -51,5 +58,8 @@
     "Chrome >= 61",
     "Edge >= 79",
     "Opera >= 48"
-  ]
+  ],
+  "devDependencies": {
+    "@playwright/test": "^1.58.2"
+  }
 }

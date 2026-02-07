@@ -1,258 +1,202 @@
 /**
- * DeviceManager
- * 
- * Manages HiDock device connections and provides discovery functionality.
- * Handles USB device events and maintains a registry of connected devices.
+ * DeviceManager — manages WebUSB device lifecycle.
+ *
+ * Handles device discovery, pairing, and auto-connect.
+ * Creates HiNotes API instances for connected devices.
+ *
+ * @module core/DeviceManager
  */
 
-import { USB_FILTERS, isSupportedDevice } from '../constants/devices.js';
-import { HiDockDevice } from './HiDockDevice.js';
-import { Logger } from '../utils/Logger.js';
-
-/**
- * @typedef {Object} DeviceManagerOptions
- * @property {Logger} [logger] - Custom logger
- * @property {boolean} [autoConnect=true] - Auto-connect on device attach
- */
+import { HiNotes } from '../api/HiNotes.js';
+import { WebUSBTransport } from '../transport/WebUSBTransport.js';
+import { USB_FILTERS, VENDOR_IDS, isSupportedDevice } from '../constants/devices.js';
+import { Logger, LOG_LEVELS } from '../api/Logger.js';
 
 export class DeviceManager {
-    /**
-     * Create a DeviceManager instance
-     * @param {DeviceManagerOptions} [options={}]
-     */
-    constructor(options = {}) {
-        /** @type {Map<USBDevice, HiDockDevice>} */
-        this.devices = new Map();
+  /**
+   * @param {Object} [options]
+   * @param {boolean} [options.autoConnect=false]
+   * @param {Function} [options.onDeviceConnected]
+   * @param {Function} [options.onDeviceDisconnected]
+   * @param {string}   [options.logLevel='INFO']
+   */
+  constructor(options = {}) {
+    this.autoConnect = options.autoConnect || false;
+    this.onDeviceConnected = options.onDeviceConnected || (() => {});
+    this.onDeviceDisconnected = options.onDeviceDisconnected || (() => {});
+    this.hiNotesOptions = options.hiNotesOptions || {};
 
-        /** @type {Logger} */
-        this.logger = options.logger || new Logger('DeviceManager');
+    const logLevel = LOG_LEVELS[options.logLevel] || LOG_LEVELS.INFO;
+    this.logger = new Logger({ name: 'DeviceManager', level: logLevel });
 
-        /** @type {boolean} */
-        this.autoConnect = options.autoConnect ?? true;
+    /** @type {Map<USBDevice, HiNotes>} */
+    this.devices = new Map();
 
-        /** @type {Set<Function>} */
-        this._connectListeners = new Set();
-        this._disconnectListeners = new Set();
+    // Auto-connect setup
+    if (this.autoConnect && typeof navigator !== 'undefined' && navigator.usb) {
+      navigator.usb.addEventListener('connect', this._onUSBConnect.bind(this));
+      navigator.usb.addEventListener('disconnect', this._onUSBDisconnect.bind(this));
+      this.logger.debug('USB auto-connect listeners registered');
+    }
+  }
 
-        // Bind USB events
-        this._onConnect = this._handleConnect.bind(this);
-        this._onDisconnect = this._handleDisconnect.bind(this);
+  // ════════════════════════════════════════════════
+  //  Device Discovery
+  // ════════════════════════════════════════════════
 
-        if (typeof navigator !== 'undefined' && navigator.usb) {
-            navigator.usb.addEventListener('connect', this._onConnect);
-            navigator.usb.addEventListener('disconnect', this._onDisconnect);
-        }
+  /**
+   * Check whether WebUSB is available in this environment.
+   * @returns {boolean}
+   */
+  static isSupported() {
+    return typeof navigator !== 'undefined' && !!navigator.usb;
+  }
+
+  /**
+   * Request a new device via the WebUSB picker.
+   * Returns a connected HiNotes instance.
+   *
+   * @param {Object} [options]
+   * @param {boolean} [options.connect=true] automatically connect
+   * @returns {Promise<HiNotes>}
+   */
+  async requestDevice(options = {}) {
+    if (!DeviceManager.isSupported()) {
+      throw new Error('WebUSB is not supported in this environment');
     }
 
-    // ==================== Device Discovery ====================
+    const { connect = true } = options;
 
-    /**
-     * Request a device from user (opens browser USB picker)
-     * @returns {Promise<HiDockDevice>}
-     */
-    async requestDevice() {
-        if (!navigator.usb) {
-            throw new Error('WebUSB not supported in this browser');
-        }
+    this.logger.info('Requesting device via WebUSB picker');
+    const usbDevice = await navigator.usb.requestDevice({ filters: USB_FILTERS });
 
-        this.logger.info('Requesting device...');
+    const hiNotes = this._createHiNotes(usbDevice);
+    this.devices.set(usbDevice, hiNotes);
 
-        const usbDevice = await navigator.usb.requestDevice({
-            filters: USB_FILTERS
-        });
-
-        return this._createAndConnect(usbDevice);
+    if (connect) {
+      await hiNotes.connect();
+      this.onDeviceConnected(hiNotes);
     }
 
-    /**
-     * Try to connect to any previously paired devices
-     * @returns {Promise<HiDockDevice[]>} Array of connected devices
-     */
-    async connectPairedDevices() {
-        if (!navigator.usb) {
-            return [];
-        }
+    return hiNotes;
+  }
 
-        const pairedDevices = await navigator.usb.getDevices();
-        const connectedDevices = [];
+  /**
+   * Connect to all already-paired devices.
+   * @returns {Promise<HiNotes[]>}
+   */
+  async connectPairedDevices() {
+    if (!DeviceManager.isSupported()) return [];
 
-        for (const usbDevice of pairedDevices) {
-            if (isSupportedDevice(usbDevice.vendorId, usbDevice.productId)) {
-                try {
-                    const device = await this._createAndConnect(usbDevice);
-                    connectedDevices.push(device);
-                } catch (error) {
-                    this.logger.warn(`Failed to connect to ${usbDevice.productName}:`, error);
-                }
-            }
-        }
+    const pairedDevices = await navigator.usb.getDevices();
+    const results = [];
 
-        return connectedDevices;
+    for (const usbDevice of pairedDevices) {
+      if (!isSupportedDevice(usbDevice.vendorId, usbDevice.productId)) continue;
+      if (this.devices.has(usbDevice)) continue;
+
+      try {
+        const hiNotes = this._createHiNotes(usbDevice);
+        this.devices.set(usbDevice, hiNotes);
+        await hiNotes.connect();
+        this.onDeviceConnected(hiNotes);
+        results.push(hiNotes);
+        this.logger.info('Paired device connected', { product: usbDevice.productName });
+      } catch (err) {
+        this.logger.error('Failed to connect paired device', { error: err.message });
+      }
     }
 
-    /**
-     * Get all currently connected devices
-     * @returns {HiDockDevice[]}
-     */
-    getConnectedDevices() {
-        return Array.from(this.devices.values()).filter(d => d.isConnected);
+    return results;
+  }
+
+  // ════════════════════════════════════════════════
+  //  Lifecycle
+  // ════════════════════════════════════════════════
+
+  /**
+   * Disconnect a specific device.
+   * @param {HiNotes} hiNotes
+   */
+  async disconnectDevice(hiNotes) {
+    await hiNotes.disconnect();
+    for (const [usb, inst] of this.devices) {
+      if (inst === hiNotes) { this.devices.delete(usb); break; }
     }
+  }
 
-    /**
-     * Get a specific device by USB device reference
-     * @param {USBDevice} usbDevice
-     * @returns {HiDockDevice|undefined}
-     */
-    getDevice(usbDevice) {
-        return this.devices.get(usbDevice);
+  /**
+   * Disconnect all managed devices.
+   */
+  async disconnectAll() {
+    const promises = [];
+    for (const [, hiNotes] of this.devices) {
+      promises.push(hiNotes.disconnect().catch(() => {}));
     }
+    await Promise.all(promises);
+    this.devices.clear();
+  }
 
-    // ==================== Event Handling ====================
+  /**
+   * Get all connected HiNotes instances.
+   * @returns {HiNotes[]}
+   */
+  getConnectedDevices() {
+    return [...this.devices.values()].filter(d => d.isConnected);
+  }
 
-    /**
-     * Add listener for device connect events
-     * @param {Function} callback - (device: HiDockDevice) => void
-     */
-    onConnect(callback) {
-        this._connectListeners.add(callback);
+  /**
+   * Dispose the manager and clean up event listeners.
+   */
+  dispose() {
+    if (typeof navigator !== 'undefined' && navigator.usb) {
+      navigator.usb.removeEventListener('connect', this._onUSBConnect);
+      navigator.usb.removeEventListener('disconnect', this._onUSBDisconnect);
     }
+    this.disconnectAll();
+  }
 
-    /**
-     * Add listener for device disconnect events
-     * @param {Function} callback - (device: HiDockDevice) => void
-     */
-    onDisconnect(callback) {
-        this._disconnectListeners.add(callback);
+  // ════════════════════════════════════════════════
+  //  Internal
+  // ════════════════════════════════════════════════
+
+  /** @private */
+  _createHiNotes(usbDevice) {
+    const transport = new WebUSBTransport(usbDevice);
+    return new HiNotes({
+      name: usbDevice.productName || 'HiDock Device',
+      transport,
+      ...this.hiNotesOptions,
+    });
+  }
+
+  /** @private */
+  async _onUSBConnect(event) {
+    const usbDevice = event.device;
+    if (!isSupportedDevice(usbDevice.vendorId, usbDevice.productId)) return;
+    if (this.devices.has(usbDevice)) return;
+
+    this.logger.info('USB device connected', { product: usbDevice.productName });
+
+    try {
+      const hiNotes = this._createHiNotes(usbDevice);
+      this.devices.set(usbDevice, hiNotes);
+      await hiNotes.connect();
+      this.onDeviceConnected(hiNotes);
+    } catch (err) {
+      this.logger.error('Auto-connect failed', { error: err.message });
     }
+  }
 
-    /**
-     * Remove connect listener
-     * @param {Function} callback
-     */
-    offConnect(callback) {
-        this._connectListeners.delete(callback);
-    }
+  /** @private */
+  async _onUSBDisconnect(event) {
+    const usbDevice = event.device;
+    const hiNotes = this.devices.get(usbDevice);
+    if (!hiNotes) return;
 
-    /**
-     * Remove disconnect listener
-     * @param {Function} callback
-     */
-    offDisconnect(callback) {
-        this._disconnectListeners.delete(callback);
-    }
-
-    // ==================== Lifecycle ====================
-
-    /**
-     * Disconnect all devices and cleanup
-     */
-    async disconnectAll() {
-        const disconnectPromises = [];
-
-        for (const device of this.devices.values()) {
-            disconnectPromises.push(device.disconnect());
-        }
-
-        await Promise.allSettled(disconnectPromises);
-        this.devices.clear();
-    }
-
-    /**
-     * Cleanup and remove event listeners
-     */
-    dispose() {
-        if (typeof navigator !== 'undefined' && navigator.usb) {
-            navigator.usb.removeEventListener('connect', this._onConnect);
-            navigator.usb.removeEventListener('disconnect', this._onDisconnect);
-        }
-
-        this._connectListeners.clear();
-        this._disconnectListeners.clear();
-    }
-
-    // ==================== Private Methods ====================
-
-    /**
-     * @private
-     */
-    async _createAndConnect(usbDevice) {
-        this.logger.debug(`Connecting to ${usbDevice.productName} (opened: ${usbDevice.opened})...`);
-
-        // Check if already connected
-        if (this.devices.has(usbDevice)) {
-            const device = this.devices.get(usbDevice);
-            if (device.isConnected) {
-                this.logger.debug('Returning cached connected device');
-                return device;
-            }
-            // If exists but not connected (e.g. manually disconnected), remove stale instance
-            this.logger.debug('Removing stale device from cache');
-            this.devices.delete(usbDevice);
-        }
-
-        this.logger.debug('Creating new device instance');
-        const device = new HiDockDevice(usbDevice, {
-            logger: this.logger.child('Device')
-        });
-
-        await device.connect();
-        this.devices.set(usbDevice, device);
-
-        // Notify listeners
-        for (const listener of this._connectListeners) {
-            try {
-                listener(device);
-            } catch (e) {
-                this.logger.error('Connect listener error:', e);
-            }
-        }
-
-        return device;
-    }
-
-    /**
-     * @private
-     */
-    async _handleConnect(event) {
-        const usbDevice = event.device;
-
-        if (!isSupportedDevice(usbDevice.vendorId, usbDevice.productId)) {
-            return;
-        }
-
-        this.logger.info(`Device connected: ${usbDevice.productName}`);
-
-        if (this.autoConnect) {
-            try {
-                await this._createAndConnect(usbDevice);
-            } catch (error) {
-                this.logger.error('Auto-connect failed:', error);
-            }
-        }
-    }
-
-    /**
-     * @private
-     */
-    _handleDisconnect(event) {
-        const usbDevice = event.device;
-        const device = this.devices.get(usbDevice);
-
-        if (device) {
-            this.logger.info(`Device disconnected: ${usbDevice.productName}`);
-            this.devices.delete(usbDevice);
-
-            // Notify listeners
-            for (const listener of this._disconnectListeners) {
-                try {
-                    listener(device);
-                } catch (e) {
-                    this.logger.error('Disconnect listener error:', e);
-                }
-            }
-        }
-    }
+    this.logger.info('USB device disconnected', { product: usbDevice.productName });
+    this.devices.delete(usbDevice);
+    hiNotes.isConnected = false;
+    this.onDeviceDisconnected(hiNotes);
+  }
 }
-
-/** Default global instance */
-export const deviceManager = new DeviceManager();

@@ -1,9 +1,9 @@
 /**
- * Protocol Module
- * 
- * Re-exports all protocol-related classes.
+ * Protocol Module — re-exports all protocol classes and utilities.
+ * @module protocol
  */
 
-export { Message } from './Message.js';
-export { Command } from './Command.js';
-export { PacketCodec } from './PacketCodec.js';
+export { ProtocolMessage } from './ProtocolMessage.js';
+export { MessageBuffer } from './MessageBuffer.js';
+export * from './encoder.js';
+export * from './decoder.js';
