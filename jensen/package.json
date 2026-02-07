@@ -1,0 +1,39 @@
+{
+  "name": "jensen",
+  "version": "1.0.0",
+  "description": "Jensen device communication library with modular architecture for USB device management, Bluetooth operations, and real-time monitoring",
+  "main": "api/Jensen.js",
+  "scripts": {
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "docs": "jsdoc -c jsdoc.json"
+  },
+  "keywords": [
+    "jensen",
+    "device",
+    "communication",
+    "usb",
+    "bluetooth",
+    "protocol",
+    "modular"
+  ],
+  "author": "",
+  "license": "MIT",
+  "engines": {
+    "node": ">=14.0.0"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "eslint": "^8.0.0",
+    "jest": "^29.0.0",
+    "jsdoc": "^4.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": ""
+  },
+  "bugs": {
+    "url": ""
+  }
+}
